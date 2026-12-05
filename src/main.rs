@@ -248,13 +248,21 @@ impl PrismRef {
 
     fn empty_workspace(&mut self, ui: &mut Ui, theme: Theme) {
         let rect = ui.available_rect_before_wrap();
-        let bounds = Rect::from_center_size(rect.center(), vec2(rect.width().min(490.0), 162.0));
+        let card = Rect::from_center_size(rect.center(), vec2(rect.width().min(480.0), 230.0));
+        ui.painter().rect_filled(card, 18.0, theme.surface);
+        ui.painter().rect_stroke(
+            card,
+            18.0,
+            Stroke::new(1.0, theme.border),
+            egui::StrokeKind::Inside,
+        );
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(bounds)
+                .max_rect(card.shrink(16.0))
                 .layout(Layout::top_down(Align::Center)),
             |ui| {
-                ui.label(theme.heading(choose("Open a reference", "Открыть референс"), 33.0));
+                prism_mark(ui, theme, 34.0);
+                ui.label(theme.heading(choose("Open a reference", "Открыть референс"), 27.0));
                 ui.label(
                     RichText::new(choose(
                         "Drop an image here or paste from the clipboard.",
@@ -263,19 +271,21 @@ impl PrismRef {
                     .color(theme.muted),
                 );
                 ui.add_space(12.0);
-                ui.columns(2, |columns| {
-                    columns[0].with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(primary(choose("Open image…", "Открыть файл…"), theme))
-                            .clicked()
-                        {
-                            self.pending_import = Some(Import::Dialog);
-                        }
-                    });
-                    columns[1].with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        if ui.button(choose("Paste image", "Вставить")).clicked() {
-                            self.pending_import = Some(Import::Clipboard);
-                        }
+                ui.allocate_ui(vec2(ui.available_width(), 34.0), |ui| {
+                    ui.columns(2, |columns| {
+                        columns[0].with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(primary(choose("Open image…", "Открыть файл…"), theme))
+                                .clicked()
+                            {
+                                self.pending_import = Some(Import::Dialog);
+                            }
+                        });
+                        columns[1].with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            if ui.button(choose("Paste image", "Вставить")).clicked() {
+                                self.pending_import = Some(Import::Clipboard);
+                            }
+                        });
                     });
                 });
                 ui.add_space(6.0);
@@ -454,7 +464,7 @@ impl PrismRef {
             egui::Panel::top("modes")
                 .frame(
                     bar.fill(theme.canvas)
-                        .inner_margin(egui::Margin::symmetric(12, 4)),
+                        .inner_margin(egui::Margin::symmetric(14, 7)),
                 )
                 .show(ui, |ui| self.toolbar(ui, theme));
         }

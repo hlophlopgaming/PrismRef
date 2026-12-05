@@ -81,18 +81,9 @@ impl StudyPanel {
             } else {
                 theme.text
             });
-            let button = egui::Button::new(label)
-                .selected(selected)
-                .frame_when_inactive(false)
-                .wrap_mode(egui::TextWrapMode::Extend);
+            let button =
+                egui::Button::selectable(selected, label).wrap_mode(egui::TextWrapMode::Extend);
             let response = ui.add(button);
-            if selected {
-                let line = response.rect.shrink2(vec2(9.0, 2.0));
-                ui.painter().line_segment(
-                    [line.left_bottom(), line.right_bottom()],
-                    Stroke::new(2.0, theme.accent_text),
-                );
-            }
             if response.clicked() {
                 self.settings.mode = mode;
             }
@@ -137,7 +128,7 @@ impl StudyPanel {
         let inspector = egui::Frame::new()
             .fill(theme.surface)
             .stroke(Stroke::new(1.0, theme.border))
-            .inner_margin(14);
+            .inner_margin(16);
         let mut choose_model = false;
         if wide {
             egui::Panel::right("study-inspector")
