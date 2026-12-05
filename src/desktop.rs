@@ -1,19 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(not(target_arch = "wasm32"))]
 use crate::locale::choose;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::work::Processor;
 use crate::{
     drawing::Style as DrawingStyle,
     study::{PREVIEW_SIDE, Settings, StudyFrame},
-    work::Processor,
 };
 use eframe::egui;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, imageops::FilterType};
 use std::{
     error::Error,
-    io::{self, BufReader, BufWriter, Write},
+    io,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::Arc,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    io::{BufWriter, Write},
+    sync::mpsc,
     thread,
 };
+
+#[cfg(target_arch = "wasm32")]
+#[path = "browser_jobs.rs"]
+mod browser_jobs;
+#[cfg(target_arch = "wasm32")]
+pub use browser_jobs::Worker;
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
 const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
@@ -31,14 +44,25 @@ pub fn image_path(path: &Path) -> bool {
 pub enum Import {
     Dialog,
     Clipboard,
+    #[cfg(not(target_arch = "wasm32"))]
     Path(PathBuf),
+    #[cfg(target_arch = "wasm32")]
+    Bytes {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    #[cfg(target_arch = "wasm32")]
+    Dropped(egui::DroppedFileHandle),
+    #[cfg(not(target_arch = "wasm32"))]
     Pasted(Arc<egui::ColorImage>),
 }
 
+#[derive(Clone)]
 pub struct Source {
     pub name: String,
     pub dimensions: (u32, u32),
     pub pixels: Arc<RgbaImage>,
+    #[cfg(not(target_arch = "wasm32"))]
     path: Option<PathBuf>,
 }
 
@@ -65,11 +89,13 @@ pub enum Done {
     Cancelled,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Worker {
     pub jobs: mpsc::SyncSender<Job>,
     pub results: mpsc::Receiver<Result<Done, String>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Worker {
     pub fn spawn(ctx: egui::Context) -> io::Result<Self> {
         let (jobs, requests) = mpsc::sync_channel(1);
@@ -92,18 +118,14 @@ impl Worker {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_job(job: Job, source: &mut Option<Source>, processor: &mut Processor) -> Fallible<Done> {
     match job {
         Job::Open(import) => {
             let Some(new_source) = open(import)? else {
                 return Ok(Done::Cancelled);
             };
-            let result = Done::Opened(Source {
-                name: new_source.name.clone(),
-                dimensions: new_source.dimensions,
-                pixels: new_source.pixels.clone(),
-                path: new_source.path.clone(),
-            });
+            let result = Done::Opened(new_source.clone());
             *source = Some(new_source);
             processor.reset_source();
             Ok(result)
@@ -178,6 +200,7 @@ fn run_job(job: Job, source: &mut Option<Source>, processor: &mut Processor) -> 
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open(import: Import) -> Fallible<Option<Source>> {
     match import {
         Import::Dialog => {
@@ -188,22 +211,7 @@ fn open(import: Import) -> Fallible<Option<Source>> {
             file.map(open_path).transpose()
         }
         Import::Path(path) => open_path(path).map(Some),
-        Import::Pasted(image) => {
-            let [w, h] = image.size.map(u32::try_from);
-            let (w, h) = (w?, h?);
-            validate_dimensions(w, h)?;
-            let bytes = image
-                .pixels
-                .iter()
-                .flat_map(|c| c.to_srgba_unmultiplied())
-                .collect();
-            let pixels = RgbaImage::from_raw(w, h, bytes).ok_or("Invalid clipboard image")?;
-            Ok(Some(make_source(
-                choose("Clipboard image", "Изображение из буфера").into(),
-                DynamicImage::ImageRgba8(pixels),
-                None,
-            )))
-        }
+        Import::Pasted(image) => from_pasted(&image).map(Some),
         Import::Clipboard => {
             let clipboard = arboard::Clipboard::new()?.get_image()?;
             let (w, h) = (
@@ -222,6 +230,25 @@ fn open(import: Import) -> Fallible<Option<Source>> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn from_pasted(image: &egui::ColorImage) -> Fallible<Source> {
+    let [w, h] = image.size.map(u32::try_from);
+    let (w, h) = (w?, h?);
+    validate_dimensions(w, h)?;
+    let bytes = image
+        .pixels
+        .iter()
+        .flat_map(|c| c.to_srgba_unmultiplied())
+        .collect();
+    let pixels = RgbaImage::from_raw(w, h, bytes).ok_or("Invalid clipboard image")?;
+    Ok(make_source(
+        choose("Clipboard image", "Изображение из буфера").into(),
+        DynamicImage::ImageRgba8(pixels),
+        None,
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn open_path(path: PathBuf) -> Fallible<Source> {
     let path = path.canonicalize()?;
     if !path.is_file() {
@@ -243,8 +270,8 @@ fn validate_dimensions(width: u32, height: u32) -> Fallible<()> {
     Ok(())
 }
 
-fn decode<R: io::Read + io::Seek>(
-    mut reader: ImageReader<BufReader<R>>,
+fn decode<R: io::BufRead + io::Seek>(
+    mut reader: ImageReader<R>,
     name: String,
     path: Option<PathBuf>,
 ) -> Fallible<Source> {
@@ -263,7 +290,11 @@ fn decode<R: io::Read + io::Seek>(
     Ok(make_source(name, image, path))
 }
 
-fn make_source(name: String, image: DynamicImage, path: Option<PathBuf>) -> Source {
+fn make_source(
+    name: String,
+    image: DynamicImage,
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] path: Option<PathBuf>,
+) -> Source {
     let dimensions = (image.width(), image.height());
     let rgba = image.into_rgba8();
     let pixels = if dimensions.0.max(dimensions.1) > PREVIEW_SIDE {
@@ -297,10 +328,12 @@ fn make_source(name: String, image: DynamicImage, path: Option<PathBuf>) -> Sour
         name,
         dimensions,
         pixels: Arc::new(pixels),
+        #[cfg(not(target_arch = "wasm32"))]
         path,
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn export_png(path: &Path, image: &RgbaImage) -> Fallible<()> {
     let parent = path
         .parent()

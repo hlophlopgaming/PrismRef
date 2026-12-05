@@ -12,7 +12,7 @@ use eframe::egui::{
 use image::RgbaImage;
 
 const MAX_ZOOM: f32 = 8.0;
-const SIDEBAR: f32 = 288.0;
+const SIDEBAR: f32 = 310.0;
 
 #[derive(Default)]
 pub struct StudyPanel {
@@ -73,23 +73,21 @@ impl StudyPanel {
         }
     }
 
-    /// Draws the same mode tabs and zoom controls in either host.
     pub fn mode_controls(&mut self, ui: &mut Ui, theme: Theme) {
         for mode in Mode::ALL {
             let selected = mode == self.settings.mode;
             let label = RichText::new(mode.label()).color(if selected {
-                theme.on_accent
+                theme.accent_text
             } else {
                 theme.text
             });
-            let button = egui::Button::new(label)
-                .fill(if selected { theme.accent } else { theme.raised })
-                .selected(selected);
-            if ui.add(button).clicked() {
+            let button =
+                egui::Button::selectable(selected, label).wrap_mode(egui::TextWrapMode::Extend);
+            let response = ui.add(button);
+            if response.clicked() {
                 self.settings.mode = mode;
             }
         }
-        self.zoom_controls(ui);
     }
 
     pub fn zoom_controls(&mut self, ui: &mut Ui) {
@@ -127,58 +125,37 @@ impl StudyPanel {
         busy: bool,
     ) -> bool {
         let wide = ui.available_width() >= 790.0;
+        let inspector = egui::Frame::new()
+            .fill(theme.surface)
+            .stroke(Stroke::new(1.0, theme.border))
+            .inner_margin(16);
         let mut choose_model = false;
         if wide {
-            let available = ui.available_rect_before_wrap();
-            let sidebar = Rect::from_min_max(
-                pos2(available.max.x - SIDEBAR, available.min.y),
-                available.max,
-            );
-            let center = Rect::from_min_max(available.min, pos2(sidebar.min.x, available.max.y));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(sidebar), |ui| {
-                egui::Frame::new()
-                    .fill(theme.surface)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .inner_margin(16)
-                    .show(ui, |ui| {
-                        choose_model = self.controls(ui, theme, frame, busy);
-                    });
-            });
-            ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
-                egui::Frame::new().fill(theme.canvas).show(ui, |ui| {
-                    self.stage(ui, theme, source, center.size())
+            egui::Panel::right("study-inspector")
+                .exact_size(SIDEBAR)
+                .resizable(false)
+                .frame(inspector)
+                .show(ui, |ui| {
+                    choose_model = self.controls(ui, theme, frame, busy);
                 });
-            });
-            return choose_model;
+        } else {
+            let controls_height = (ui.available_height() * 0.48).max(128.0);
+            egui::Panel::bottom("study-inspector-compact")
+                .exact_size(controls_height)
+                .frame(inspector)
+                .show(ui, |ui| {
+                    choose_model = self.controls(ui, theme, frame, busy);
+                });
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme.canvas).inner_margin(14))
-            .show(ui, |ui| {
-                let height = ui.available_height();
-                let stage_height = if wide {
-                    height
-                } else {
-                    (height * 0.58).max(160.0)
-                };
-                self.stage(ui, theme, source, vec2(ui.available_width(), stage_height));
-                if !wide {
-                    ui.add_space(6.0);
-                    choose_model = self.controls(ui, theme, frame, busy);
-                }
-            });
+            .frame(egui::Frame::new().fill(theme.stage))
+            .show(ui, |ui| self.stage(ui, theme, source, ui.available_size()));
         choose_model
     }
 
     fn stage(&mut self, ui: &mut Ui, theme: Theme, source: &RgbaImage, size: Vec2) {
         let (stage, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let painter = ui.painter_at(stage);
-        painter.rect_filled(stage, 12.0, theme.stage);
-        painter.rect_stroke(
-            stage,
-            12.0,
-            Stroke::new(1.0, theme.border),
-            StrokeKind::Inside,
-        );
         let Some(texture) = &self.texture else {
             painter.text(
                 stage.center(),
@@ -206,7 +183,7 @@ impl StudyPanel {
         }
         let image_rect = self.zoom.image_rect(bounds, pixels * fit * self.zoom.scale);
         let painter = ui.painter_at(bounds);
-        let shade = theme.raised;
+        let shade = theme.stage_matte;
         painter.rect_filled(image_rect, 0.0, shade);
         painter.image(
             texture.id(),
@@ -254,12 +231,13 @@ impl StudyPanel {
         let width = ui.available_width();
         ui.set_width(width);
         egui::ScrollArea::vertical()
+            .id_salt(self.settings.mode.slug())
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(width);
-                ui.heading(self.settings.mode.label());
                 match self.settings.mode {
                     Mode::Original => {
+                        ui.label(theme.heading(choose("Color sample", "Образец цвета"), 17.0));
                         self.picker(ui, theme, frame);
                         ui.separator();
                         self.palette(ui, theme, frame);
@@ -343,9 +321,8 @@ impl StudyPanel {
                         }
                     });
                 }
-                ui.add_space(8.0);
-                ui.separator();
                 ui.add_space(4.0);
+                ui.separator();
                 self.grid(ui);
             });
         choose_model
@@ -423,7 +400,7 @@ impl StudyPanel {
     }
 
     fn palette(&mut self, ui: &mut Ui, theme: Theme, frame: Option<&StudyFrame>) {
-        ui.heading(text(Text::KeyColors));
+        ui.label(theme.heading(text(Text::KeyColors), 17.0));
         ui.add(egui::Slider::new(&mut self.settings.color_count, 3..=12).text(text(Text::Colors)));
         if !self.settings.extract_colors {
             if ui.button(text(Text::FindColors)).clicked() {
@@ -452,7 +429,7 @@ impl StudyPanel {
     }
 
     fn paint_mix(&mut self, ui: &mut Ui, theme: Theme, frame: Option<&StudyFrame>) {
-        ui.heading(text(Text::PaintMix));
+        ui.label(theme.heading(text(Text::PaintMix), 17.0));
         ui.collapsing(text(Text::PaintPalette), |ui| {
             ui.visuals_mut().disabled_alpha = 1.0;
             for (index, pigment) in paint::PIGMENTS.iter().enumerate() {
@@ -553,11 +530,7 @@ impl StudyPanel {
                     let [r, g, b] = tone.rgb;
                     let selected = self.settings.highlighted & (1 << index) != 0;
                     let fill = Color32::from_rgb(r, g, b);
-                    let foreground = if r < 128 {
-                        Color32::WHITE
-                    } else {
-                        Color32::BLACK
-                    };
+                    let foreground = swatch_ink([r, g, b]);
                     let label = RichText::new(format!("{}", index + 1)).color(foreground);
                     let button = egui::Button::new(label).fill(fill).stroke(Stroke::new(
                         if selected { 2.0 } else { 1.0 },
@@ -712,14 +685,17 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| {
             panel.show(ui, Theme::LIGHT, &source, None, false);
         });
-        let key_colors = output.shapes.iter().enumerate().find_map(|(index, entry)| {
-            match &entry.shape {
-                egui::Shape::Text(shape) if shape.galley.text() == text(Text::KeyColors) => {
-                    Some((index, shape.pos))
-                }
-                _ => None,
-            }
-        });
+        let key_colors =
+            output
+                .shapes
+                .iter()
+                .enumerate()
+                .find_map(|(index, entry)| match &entry.shape {
+                    egui::Shape::Text(shape) if shape.galley.text() == text(Text::KeyColors) => {
+                        Some((index, shape.pos))
+                    }
+                    _ => None,
+                });
         let covered = key_colors.is_some_and(|(index, position)| {
             output.shapes[index + 1..].iter().any(|entry| {
                 matches!(&entry.shape, egui::Shape::Rect(rect) if rect.fill == Theme::LIGHT.canvas && rect.rect.contains(position))

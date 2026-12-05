@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(not(target_arch = "wasm32"))]
+use crate::drawing::{Drawing, Style};
 use crate::{
-    drawing::{Drawing, Style},
     paint, simplify,
     study::{self, Mode, Prepared, Settings, StudyFrame},
 };
 use image::RgbaImage;
-use std::{path::Path, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::sync::Arc;
 
 /// A local model or frame could not be prepared.
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +25,7 @@ struct Recipes {
 #[derive(Default)]
 pub struct Processor {
     prepared: Option<Prepared>,
+    #[cfg(not(target_arch = "wasm32"))]
     drawing: Drawing,
     palette: Option<(u8, Arc<[study::Tone]>)>,
     recipes: Option<Recipes>,
@@ -31,12 +35,14 @@ impl Processor {
     /// Clears source-dependent buffers while keeping the user's loaded generators.
     pub fn reset_source(&mut self) {
         self.prepared = None;
+        #[cfg(not(target_arch = "wasm32"))]
         self.drawing.reset_source();
         self.palette = None;
         self.recipes = None;
     }
 
     /// Replaces one line-art generator with a local ONNX file.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_model(&mut self, style: Style, path: &Path) -> Result<(), Error> {
         self.drawing
             .load(style, path)
@@ -49,6 +55,7 @@ impl Processor {
         if source.is_empty() || size > study::PREVIEW_SIDE {
             return Err(Error("Invalid Color Study preview dimensions".into()));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if settings.mode == Mode::Drawing {
             let mut image = self
                 .drawing

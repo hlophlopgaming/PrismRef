@@ -2491,11 +2491,15 @@ dependencies = [
  "arboard",
  "eframe",
  "image",
+ "js-sys",
  "ort",
  "rfd",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "winit",
 ]
 

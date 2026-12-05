@@ -1,0 +1,104 @@
+name: Build PrismRef
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - platform: windows-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - platform: windows-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+          - platform: macos-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "stable-$RUST_TARGET" --profile minimal --component rustfmt,clippy
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libgl1-mesa-dev libxkbcommon-dev libwayland-dev
+
+      # Newer ort binary distributions omit Intel macOS.
+      - name: Install ONNX Runtime for Intel macOS
+        if: matrix.platform == 'macos-x64'
+        run: |
+          curl --fail --location --retry 3 'https://cdn.pyke.io/0/pyke:ort-rs/ms@1.22.0/x86_64-apple-darwin.tgz' -o "$RUNNER_TEMP/ort.tgz"
+          printf '%s  %s\n' 'e0538783248bbb77d2e97556134b8cc47cfc35ac3d762067d51eaf8355c0f48e' "$RUNNER_TEMP/ort.tgz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/ort.tgz" -C "$RUNNER_TEMP"
+          printf 'ORT_LIB_PATH=%s\n' "$RUNNER_TEMP/onnxruntime/lib" >> "$GITHUB_ENV"
+
+      - name: Fetch and verify Drawing models
+        run: bash scripts/fetch-models.sh
+
+      - name: Check formatting and lint
+        if: matrix.platform == 'linux-x64'
+        run: |
+          cargo +"stable-$RUST_TARGET" fmt --all --check
+          cargo +"stable-$RUST_TARGET" clippy --locked --all-targets --target "$RUST_TARGET" -- -D warnings
+
+      - name: Test release build and run both Drawing models
+        run: |
+          cargo +"stable-$RUST_TARGET" test --release --locked --target "$RUST_TARGET" -- --include-ignored
+          cargo +"stable-$RUST_TARGET" build --release --locked --target "$RUST_TARGET"
+
+      - name: Package portable build
+        run: |
+          build="target/$RUST_TARGET/release"
+          bundle="PrismRef-$PLATFORM"
+          executable=prismref
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            executable=prismref.exe
+          fi
+          mkdir -p "$bundle"
+          cp "$build/$executable" README.md LICENSE "$bundle/"
+          cp -R models assets "$bundle/"
+          for library in "$build"/*.dll "$build"/*.dylib "$build"/*.so "$build"/*.so.*; do
+            if [[ -f "$library" ]]; then
+              cp -L "$library" "$bundle/"
+            fi
+          done
+          tar -czf "$bundle.tar.gz" "$bundle"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PrismRef-${{ matrix.platform }}
+          path: PrismRef-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error

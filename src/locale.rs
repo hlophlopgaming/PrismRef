@@ -91,7 +91,7 @@ pub enum Text {
 pub fn text(text: Text) -> &'static str {
     let (en, ru) = match text {
         Text::Model => ("Choose ONNX model…", "Выбрать модель ONNX…"),
-        Text::Original => ("Normal", "Оригинал"),
+        Text::Original => ("Original", "Оригинал"),
         Text::Values => ("Values", "Тон"),
         Text::Simplify => ("Simplify", "Упрощение"),
         Text::Notan => ("Notan", "Нотан"),
