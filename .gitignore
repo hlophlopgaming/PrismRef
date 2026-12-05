@@ -1,3 +1,6 @@
 /target
 
 /models/*.onnx
+
+/dist/
+/web/ort/

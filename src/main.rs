@@ -10,22 +10,23 @@ mod panel;
 mod simplify;
 mod study;
 mod theme;
+#[cfg(target_arch = "wasm32")]
+mod web;
 mod work;
 
 use desktop::{Done, Import, Job, Source, Worker, image_path};
 use eframe::egui::{
-    self, Align, Color32, FontFamily, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind,
-    Ui, vec2,
+    self, Align, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
 };
 use locale::choose;
 use panel::StudyPanel;
-use std::{
-    path::PathBuf,
-    sync::{Arc, mpsc::TryRecvError},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc::TryRecvError};
 use study::{Mode, Settings, StudyFrame};
 use theme::Theme;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
@@ -40,19 +41,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "PrismRef",
         options,
-        Box::new(move |cc| {
-            let mut app = PrismRef::new(&cc.egui_ctx, path)?;
-            if let Some(storage) = cc.storage {
-                if let Some(preferences) = eframe::get_value(storage, "study-preferences") {
-                    app.panel.settings.apply_preferences(preferences);
-                }
-                app.dark = eframe::get_value(storage, "dark").unwrap_or(true);
-                locale::use_russian(eframe::get_value(storage, "russian").unwrap_or(false));
-                app.theme().apply(&cc.egui_ctx, app.dark);
-            }
-            Ok(Box::new(app))
-        }),
+        Box::new(move |cc| PrismRef::create(cc, path.map(Import::Path))),
     )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    web::start();
 }
 
 #[cfg(target_os = "linux")]
@@ -82,7 +77,23 @@ struct PrismRef {
 }
 
 impl PrismRef {
-    fn new(ctx: &egui::Context, path: Option<PathBuf>) -> std::io::Result<Self> {
+    fn create(
+        cc: &eframe::CreationContext<'_>,
+        import: Option<Import>,
+    ) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut app = Self::new(&cc.egui_ctx, import)?;
+        if let Some(storage) = cc.storage {
+            if let Some(preferences) = eframe::get_value(storage, "study-preferences") {
+                app.panel.settings.apply_preferences(preferences);
+            }
+            app.dark = eframe::get_value(storage, "dark").unwrap_or(true);
+            locale::use_russian(eframe::get_value(storage, "russian").unwrap_or(false));
+            app.theme().apply(&cc.egui_ctx, app.dark);
+        }
+        Ok(Box::new(app))
+    }
+
+    fn new(ctx: &egui::Context, import: Option<Import>) -> std::io::Result<Self> {
         Theme::setup(ctx);
         Theme::DARK.apply(ctx, true);
         Ok(Self {
@@ -91,7 +102,7 @@ impl PrismRef {
             source: None,
             frame: None,
             submitted: None,
-            pending_import: path.map(Import::Path),
+            pending_import: import,
             busy: None,
             dark: true,
             status: None,
@@ -163,41 +174,66 @@ impl PrismRef {
     }
 
     fn header(&mut self, ui: &mut Ui, theme: Theme) {
+        let compact = ui.available_width() < 470.0;
         ui.horizontal(|ui| {
-            prism_mark(ui, theme, 29.0);
-            ui.heading("PrismRef");
+            prism_mark(ui, theme, 27.0);
+            ui.label(theme.heading("PrismRef", 22.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(choose("Русский", "English")).clicked() {
-                    locale::use_russian(!locale::russian());
-                }
-                if ui
-                    .button(if self.dark {
-                        choose("Light theme", "Светлая тема")
-                    } else {
-                        choose("Dark theme", "Тёмная тема")
-                    })
-                    .clicked()
-                {
-                    self.dark = !self.dark;
-                    self.theme().apply(ui.ctx(), self.dark);
-                }
-                let export = self.current_frame().is_some()
-                    && self.busy.is_none()
-                    && self.pending_import.is_none();
-                if ui
-                    .add_enabled(export, primary(choose("Export PNG", "Экспорт PNG"), theme))
-                    .clicked()
-                {
-                    self.export();
-                }
-                if ui
-                    .button(choose("Open image…", "Открыть изображение…"))
-                    .clicked()
-                {
-                    self.pending_import = Some(Import::Dialog);
+                ui.menu_button(choose("Settings", "Настройки"), |ui| {
+                    ui.label(choose("Theme", "Тема"));
+                    let was_dark = self.dark;
+                    ui.selectable_value(&mut self.dark, true, choose("Dark", "Тёмная"));
+                    ui.selectable_value(&mut self.dark, false, choose("Light", "Светлая"));
+                    if self.dark != was_dark {
+                        self.theme().apply(ui.ctx(), self.dark);
+                        ui.close();
+                    }
+                    ui.separator();
+                    ui.label(choose("Language", "Язык"));
+                    let mut russian = locale::russian();
+                    ui.selectable_value(&mut russian, false, "English");
+                    ui.selectable_value(&mut russian, true, "Русский");
+                    if russian != locale::russian() {
+                        locale::use_russian(russian);
+                        ui.close();
+                    }
+                });
+                if !compact && self.source.is_some() {
+                    self.file_actions(ui, theme);
                 }
             });
         });
+        if compact && self.source.is_some() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.file_actions(ui, theme);
+            });
+        }
+    }
+
+    fn file_actions(&mut self, ui: &mut Ui, theme: Theme) {
+        let export =
+            self.current_frame().is_some() && self.busy.is_none() && self.pending_import.is_none();
+        let label = choose("Export PNG", "Экспорт PNG");
+        let button = if export {
+            primary(label, theme)
+        } else {
+            egui::Button::new(label)
+        };
+        let response = ui.add_enabled(export, button);
+        if let Some(source) = &self.source {
+            response.clone().on_hover_text(format!(
+                "{}: {} × {}",
+                choose("PNG output", "Размер PNG"),
+                source.pixels.width(),
+                source.pixels.height()
+            ));
+        }
+        if response.clicked() {
+            self.export();
+        }
+        if ui.button(choose("Open image…", "Открыть…")).clicked() {
+            self.pending_import = Some(Import::Dialog);
+        }
     }
 
     fn toolbar(&mut self, ui: &mut Ui, theme: Theme) {
@@ -211,111 +247,92 @@ impl PrismRef {
     }
 
     fn empty_workspace(&mut self, ui: &mut Ui, theme: Theme) {
-        let rect = ui.available_rect_before_wrap().shrink(14.0);
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 12.0, theme.stage);
-        painter.rect_stroke(
-            rect,
-            12.0,
-            Stroke::new(1.0, theme.border),
-            StrokeKind::Inside,
-        );
-        let card =
-            Rect::from_center_size(rect.center(), vec2(rect.width().min(440.0) - 32.0, 264.0));
-        painter.rect_filled(card, 13.0, theme.surface);
-        painter.rect_stroke(
-            card,
-            13.0,
-            Stroke::new(1.0, theme.border),
-            StrokeKind::Inside,
-        );
+        let rect = ui.available_rect_before_wrap();
+        let bounds = Rect::from_center_size(rect.center(), vec2(rect.width().min(490.0), 162.0));
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(card.shrink(22.0))
+                .max_rect(bounds)
                 .layout(Layout::top_down(Align::Center)),
             |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(5.0);
-                    prism_mark(ui, theme, 52.0);
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(choose("Open a reference", "Открыть референс"))
-                            .font(FontId::new(27.0, FontFamily::Name("Bricolage".into()))),
-                    );
-                    ui.label(
-                        RichText::new(choose(
-                            "Drop an image here or paste one from the clipboard.",
-                            "Перетащите изображение сюда или вставьте из буфера.",
-                        ))
-                        .color(theme.muted),
-                    );
-                    ui.add_space(11.0);
-                    if ui
-                        .add(
-                            primary(choose("Choose image…", "Выбрать изображение…"), theme)
-                                .min_size(vec2(150.0, 36.0)),
-                        )
-                        .clicked()
-                    {
-                        self.pending_import = Some(Import::Dialog);
-                    }
-                    if ui
-                        .button(choose("Paste image", "Вставить из буфера"))
-                        .clicked()
-                    {
-                        self.pending_import = Some(Import::Clipboard);
-                    }
+                ui.label(theme.heading(choose("Open a reference", "Открыть референс"), 33.0));
+                ui.label(
+                    RichText::new(choose(
+                        "Drop an image here or paste from the clipboard.",
+                        "Перетащите изображение сюда или вставьте из буфера.",
+                    ))
+                    .color(theme.muted),
+                );
+                ui.add_space(12.0);
+                ui.columns(2, |columns| {
+                    columns[0].with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(primary(choose("Open image…", "Открыть файл…"), theme))
+                            .clicked()
+                        {
+                            self.pending_import = Some(Import::Dialog);
+                        }
+                    });
+                    columns[1].with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if ui.button(choose("Paste image", "Вставить")).clicked() {
+                            self.pending_import = Some(Import::Clipboard);
+                        }
+                    });
                 });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("PNG, JPEG, WebP, GIF, BMP")
+                        .small()
+                        .color(theme.muted),
+                );
             },
         );
     }
 
     fn footer(&mut self, ui: &mut Ui, theme: Theme) {
         ui.horizontal(|ui| {
-            if self.source.is_some()
-                && ui
-                    .add_enabled(
-                        self.busy.is_none() && self.pending_import.is_none(),
-                        egui::Button::new(choose("Clear image", "Очистить")),
-                    )
-                    .clicked()
-            {
-                self.start(Job::Clear);
-            }
-            if let Some(status) = self.busy {
-                ui.spinner();
-                ui.label(RichText::new(status).color(theme.muted));
-            } else if let Some(error) = &self.error {
-                ui.add(egui::Label::new(RichText::new(error).color(theme.danger)).truncate())
-                    .on_hover_text(error);
-            } else if let Some(status) = &self.status {
-                ui.add(egui::Label::new(RichText::new(status).color(theme.accent_text)).truncate())
-                    .on_hover_text(status);
-            } else if let Some(source) = &self.source {
-                let (w, h) = source.dimensions;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("{}  ·  {w} × {h}", source.name)).color(theme.muted),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(&source.name);
-            } else {
-                ui.label(RichText::new("PNG, JPEG, WebP, GIF, BMP").color(theme.muted));
-            }
-            if let Some(source) = &self.source {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  {} × {}",
-                            choose("PNG output", "Размер PNG"),
-                            source.pixels.width(),
-                            source.pixels.height()
-                        ))
-                        .color(theme.muted),
+            ui.set_min_height(31.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.source.is_some() {
+                    ui.allocate_ui_with_layout(
+                        vec2(140.0, 31.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            self.panel.zoom_controls(ui);
+                        },
                     );
+                    ui.separator();
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if self.source.is_some()
+                        && ui
+                            .add_enabled(
+                                self.busy.is_none() && self.pending_import.is_none(),
+                                egui::Button::new(choose("Clear image", "Очистить")),
+                            )
+                            .clicked()
+                    {
+                        self.start(Job::Clear);
+                    }
+                    let (message, color) = if let Some(status) = self.busy {
+                        ui.add(egui::Spinner::new().size(15.0).color(theme.accent_text));
+                        (status.to_owned(), theme.muted)
+                    } else if let Some(error) = &self.error {
+                        (error.clone(), theme.danger)
+                    } else if let Some(status) = &self.status {
+                        (status.clone(), theme.accent_text)
+                    } else if let Some(source) = &self.source {
+                        let (w, h) = source.dimensions;
+                        (format!("{} ({w} × {h})", source.name), theme.muted)
+                    } else {
+                        return;
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(&message).color(color).size(12.0))
+                            .truncate(),
+                    )
+                    .on_hover_text(message);
                 });
-            }
+            });
         });
     }
 
@@ -374,8 +391,19 @@ impl PrismRef {
             Err(TryRecvError::Disconnected) => (),
         }
         let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-        if let Some(file) = dropped.iter().find(|file| image_path(file.path())) {
-            self.pending_import = Some(Import::Path(file.path().to_owned()));
+        #[cfg(not(target_arch = "wasm32"))]
+        let dropped_image = dropped
+            .iter()
+            .find(|file| image_path(file.path()))
+            .map(|file| Import::Path(file.path().to_owned()));
+        #[cfg(target_arch = "wasm32")]
+        let dropped_image = dropped
+            .iter()
+            .find(|file| image_path(file.path()))
+            .cloned()
+            .map(Import::Dropped);
+        if let Some(import) = dropped_image {
+            self.pending_import = Some(import);
         } else if !dropped.is_empty() {
             self.status = None;
             self.error = Some(
@@ -389,6 +417,7 @@ impl PrismRef {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.pending_import = Some(Import::Dialog);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(image) = ctx.input(|i| {
             i.events.iter().find_map(|event| {
                 if let egui::Event::PasteImage(image) = event {
@@ -416,12 +445,17 @@ impl PrismRef {
         egui::Panel::top("header")
             .frame(bar)
             .show(ui, |ui| self.header(ui, theme));
-        egui::Panel::bottom("footer")
-            .frame(bar)
-            .show(ui, |ui| self.footer(ui, theme));
+        if self.source.is_some() || self.busy.is_some() || self.error.is_some() {
+            egui::Panel::bottom("footer")
+                .frame(bar)
+                .show(ui, |ui| self.footer(ui, theme));
+        }
         if self.source.is_some() {
             egui::Panel::top("modes")
-                .frame(bar)
+                .frame(
+                    bar.fill(theme.canvas)
+                        .inner_margin(egui::Margin::symmetric(12, 4)),
+                )
                 .show(ui, |ui| self.toolbar(ui, theme));
         }
         if let Some(source) = &self.source {
@@ -437,7 +471,7 @@ impl PrismRef {
             }
         } else {
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(theme.canvas))
+                .frame(egui::Frame::new().fill(theme.stage).inner_margin(16))
                 .show(ui, |ui| self.empty_workspace(ui, theme));
         }
         drop_overlay(ui.ctx(), window, theme, self.source.is_some());
@@ -521,7 +555,9 @@ fn drop_overlay(ctx: &egui::Context, window: Rect, theme: Theme, replacing: bool
 }
 
 fn primary(text: &str, theme: Theme) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_owned()).color(theme.on_accent)).fill(theme.accent)
+    egui::Button::new(RichText::new(text.to_owned()).color(theme.on_accent))
+        .fill(theme.accent)
+        .min_size(vec2(0.0, 34.0))
 }
 
 fn prism_mark(ui: &mut Ui, theme: Theme, side: f32) {
@@ -537,13 +573,9 @@ fn prism_mark(ui: &mut Ui, theme: Theme, side: f32) {
         theme.raised,
         edge,
     ));
-    for (i, color) in [
-        theme.accent,
-        Color32::from_rgb(224, 180, 108),
-        Color32::from_rgb(143, 184, 222),
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, color) in [theme.accent, theme.prism_warm, theme.prism_cool]
+        .into_iter()
+        .enumerate()
     {
         painter.line_segment(
             [
@@ -653,7 +685,7 @@ mod tests {
             .unwrap();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = PrismRef::new(&ctx, Some(path)).unwrap();
+        let mut app = PrismRef::new(&ctx, Some(Import::Path(path))).unwrap();
         fn draw(
             ctx: &egui::Context,
             app: &mut PrismRef,
@@ -727,18 +759,30 @@ mod tests {
         let frame = app.current_frame().unwrap();
         assert_eq!(frame.values.len(), 5);
         assert_eq!(frame.image.dimensions(), (96, 64));
-        let narrow = draw(&ctx, &mut app, Vec::new(), 600.0);
-        let clear = narrow
-            .shapes
-            .iter()
-            .find_map(|entry| match &entry.shape {
-                egui::Shape::Text(shape) if shape.galley.text() == "Clear image" => {
-                    Some(shape.pos + shape.galley.rect.center().to_vec2())
-                }
-                _ => None,
-            })
-            .expect("clear button missing at narrow window width");
-        click_button(&mut app, clear, 600.0);
+        let narrow = draw(&ctx, &mut app, Vec::new(), 570.0);
+        let text_shape = |label| {
+            narrow
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    egui::Shape::Text(shape) if shape.galley.text() == label => Some(shape),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} missing at minimum window width"))
+        };
+        let brand = text_shape("PrismRef");
+        let open = text_shape("Open image…");
+        assert!(brand.pos.x + brand.galley.rect.width() < open.pos.x);
+        let clear = text_shape("Clear image");
+        let zoom = text_shape("100%");
+        assert_eq!(zoom.galley.rows.len(), 1);
+        assert!((clear.pos.y - zoom.pos.y).abs() < 5.0);
+        assert!(clear.pos.x + clear.galley.rect.width() < zoom.pos.x);
+        click_button(
+            &mut app,
+            clear.pos + clear.galley.rect.center().to_vec2(),
+            570.0,
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.source.is_some() {
             assert!(Instant::now() < deadline, "clear stalled: {:?}", app.error);
@@ -785,7 +829,7 @@ mod diag_sidebar {
         for width in [495.0, 570.0, 789.0, 790.0, 800.0, 1160.0] {
             let ctx = egui::Context::default();
             ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-            let mut app = PrismRef::new(&ctx, Some(path.clone())).unwrap();
+            let mut app = PrismRef::new(&ctx, Some(Import::Path(path.clone()))).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 701.0));
             let (key_colors, covered) = loop {

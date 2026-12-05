@@ -3,8 +3,11 @@ use image::{
     Rgba, RgbaImage,
     imageops::{self, FilterType},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use ort::{environment::Environment, session::Session, value::Tensor};
-use std::{error::Error, path::Path, thread};
+use std::error::Error;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{path::Path, thread};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
 
@@ -28,6 +31,7 @@ impl Style {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct Drawing {
     environment: Option<Environment>,
@@ -35,6 +39,7 @@ pub struct Drawing {
     results: [Option<RgbaImage>; 2],
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drawing {
     pub fn reset_source(&mut self) {
         self.results = [None, None];
@@ -84,6 +89,29 @@ impl Drawing {
             self.load(style, &model)?;
         }
 
+        let DrawingInput {
+            width,
+            height,
+            values,
+        } = DrawingInput::new(input);
+        let tensor = Tensor::from_array(([1, 3, height as usize, width as usize], values))?;
+        let session = self.sessions[index].as_mut().expect("loaded above");
+        let output = session.run(ort::inputs![tensor])?;
+        let (shape, lines) = output[0].try_extract_tensor::<f32>()?;
+        let lines = finish_lines(input, width, height, shape, lines)?;
+        self.results[index] = Some(lines.clone());
+        Ok(lines)
+    }
+}
+
+pub struct DrawingInput {
+    pub width: u32,
+    pub height: u32,
+    pub values: Vec<f32>,
+}
+
+impl DrawingInput {
+    pub fn new(input: &RgbaImage) -> Self {
         // The generator uses downsampling by 4; round to 8 to match the browser pipeline.
         let [width, height] = [input.width(), input.height()].map(|n| n.next_multiple_of(8));
         let mut opaque = input.clone();
@@ -102,23 +130,39 @@ impl Drawing {
                 values[c * size + i] = f32::from(pixel[c]) / 255.0;
             }
         }
-        let tensor = Tensor::from_array(([1, 3, height as usize, width as usize], values))?;
-        let session = self.sessions[index].as_mut().expect("loaded above");
-        let output = session.run(ort::inputs![tensor])?;
-        let (shape, lines) = output[0].try_extract_tensor::<f32>()?;
-        if **shape != [1, 1, i64::from(height), i64::from(width)] {
-            return Err(format!("Unexpected generator output shape {shape:?}").into());
+        Self {
+            width,
+            height,
+            values,
         }
-        let lines = RgbaImage::from_fn(width, height, |x, y| {
-            let v = (lines[(y * width + x) as usize].clamp(0.0, 1.0) * 255.0).round() as u8;
-            Rgba([v, v, v, 255])
-        });
-        let lines = imageops::resize(&lines, input.width(), input.height(), FilterType::Triangle);
-        self.results[index] = Some(lines.clone());
-        Ok(lines)
     }
 }
 
+pub fn finish_lines(
+    input: &RgbaImage,
+    width: u32,
+    height: u32,
+    shape: &[i64],
+    lines: &[f32],
+) -> Fallible<RgbaImage> {
+    if shape != [1, 1, i64::from(height), i64::from(width)]
+        || lines.len() != (width * height) as usize
+    {
+        return Err(format!("Unexpected generator output shape {shape:?}").into());
+    }
+    let lines = RgbaImage::from_fn(width, height, |x, y| {
+        let v = (lines[(y * width + x) as usize].clamp(0.0, 1.0) * 255.0).round() as u8;
+        Rgba([v, v, v, 255])
+    });
+    Ok(imageops::resize(
+        &lines,
+        input.width(),
+        input.height(),
+        FilterType::Triangle,
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn model_paths(name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     let local = Path::new("models").join(name);
     let beside = std::env::current_exe()
